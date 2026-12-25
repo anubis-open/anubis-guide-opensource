@@ -2,7 +2,7 @@
 pragma solidity ^0.8.20;
 
 /**
- * @title  AnubisBotForwarder —— 可选：CREATE2 专属收款地址转发子合约（备选模板，部署前须审计）
+ * @title  AwakeBotForwarder —— 可选：CREATE2 专属收款地址转发子合约（备选模板，部署前须审计）
  *
  * 仅当以后需要「每个用户 / 每个订单一个专属转账地址」时才使用。
  *  - TREASURY 为 immutable，写死为离线主收款钱包；
@@ -12,7 +12,7 @@ pragma solidity ^0.8.20;
  *  - 工厂合约用 CREATE2 按 salt = keccak256(userId 或 orderId) 计算并部署该地址，
  *    用户可先向计算出的地址转账，之后再部署并 flush。
  */
-contract AnubisBotForwarder {
+contract AwakeBotForwarder {
     address public immutable TREASURY;
 
     event Flushed(address indexed token, uint256 amount);
