@@ -1,7 +1,7 @@
 """
-Anubis Bot 本地安全签名模块（半开源公开部分 · 参考实现）
+AwakeBot 本地安全签名模块（半开源公开部分 · 参考实现）
 
-Anubis Bot is an independent third-party tool, not affiliated with Anubis official.
+AwakeBot is an independent third-party tool, not affiliated with Anubis official.
 
 本模块只负责三件事，任何懂技术的朋友都可以逐行审阅：
 1. 校验用户在本机填写的私钥格式；
@@ -9,7 +9,7 @@ Anubis Bot is an independent third-party tool, not affiliated with Anubis offici
 3. 在本机对交易做签名，只输出“已签名交易”，私钥绝不出现在返回值、日志或网络请求中。
 
 安全边界：
-- 私钥只在用户自己的设备上处理；安卓正式版加密保存于系统安全保险箱（Android Keystore）。
+- 私钥只在用户自己的设备上用于授权签名；APP 不保存、不查看、不上传私钥，授权结束即清除。
 - 本模块没有任何上传、备份、远程读取私钥的代码；不导入任何网络库。
 - 节点只接收并转发“已签名交易”，其中不含私钥。
 

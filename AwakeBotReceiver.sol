@@ -2,16 +2,15 @@
 pragma solidity ^0.8.20;
 
 /**
- * @title  AnubisBotReceiver —— Anubis Bot 轻量收款合约（模板，部署前须审计）
- * @notice Anubis Bot 是独立第三方自动化工具，与 Anubis 官方无关。
+ * @title  AwakeBotReceiver —— AwakeBot 轻量收款合约（模板，部署前须审计）
+ * @notice AwakeBot 是独立第三方自动化工具，与 Anubis 官方无关。
  *
  * 设计（2026-12-21 19:26 UTC+8）：原为四条支付通道
  *   Polygon DAI / Anubis 链 DAI / BSC USDT / Polygon USDT
  *
  * 变更（2026-12-22）：下架 BSC USDT 与 Polygon USDT，
  *   仅保留两条 DAI 通道：Polygon DAI / Anubis 链 DAI
- *   各部署一份本合约。轻量收款合约、20% T+3 返佣结算、
- *   首月 9.9 DAI / 次月起 19.9 DAI 定价均迁移到仅 DAI 双通道。
+ *   各部署一份本合约。2026-12-24 起取消订阅和返佣，改为按笔收费。
  *
  * 安全要点：
  *  - TREASURY 为 immutable，部署时写死为离线主收款钱包，之后任何人都无法修改；
@@ -24,7 +23,7 @@ pragma solidity ^0.8.20;
  *
  * 使用：付款人先对代币调用 approve(receiver, amount)，再调用 pay(orderId, token, amount)。
  */
-contract AnubisBotReceiver {
+contract AwakeBotReceiver {
     /// @notice 离线主收款钱包（部署时写死，不可更改）
     address public immutable TREASURY;
 
