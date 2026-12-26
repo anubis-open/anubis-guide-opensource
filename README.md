@@ -1,4 +1,4 @@
-# AwakeBot 半开源公开部分（v1.3.142）
+# AwakeBot 半开源公开部分（v1.3.148）
 
 AwakeBot 是独立第三方自动化工具，与 Anubis 官方无关。
 

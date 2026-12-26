@@ -369,6 +369,9 @@ contract AwakeBot7702DelegateFee {
             // 规则 2：600 天释放领取、换 DAI
             if ((target == 0xaC9e27714266766Ab0a6908C6ccD899E7f90108f || target == 0x8c6C69d640A392645EBcD021d3bfD8dD177cCeFB) && sel == 0xd1058e59) return RuleKind.Plain; // claimAll
             if (target == 0x3E412E02B6157fBE80b6C6697f3Ce1142E629019 && sel == 0x5c11d795) return RuleKind.RecipientDynTo;             // swapExactTokensForTokensSupportingFeeOnTransferTokens
+            // Bot 9：新生态涡轮 4.0X sell / activate
+            if (target == 0x229e0aA54ebcFD887a1c06bc649AD1AFcA87486A && sel == 0xd3c9727c) return RuleKind.Plain; // sell(uint256,uint256,uint256)
+            if (target == 0x229e0aA54ebcFD887a1c06bc649AD1AFcA87486A && sel == 0x0be07609) return RuleKind.Plain; // activate(uint256,uint256,uint256,uint256,uint256,uint256)
             return RuleKind.None;
         }
         return RuleKind.None;
@@ -383,7 +386,8 @@ contract AwakeBot7702DelegateFee {
                 || spender == 0xE884A336550a4482Ca6A17A3F93aa30Ed4eD9BaD
                 || spender == 0x0527935979d10685B8571Fa02A8DEDbd6f3024E3
                 || spender == 0x5DDC8a13eaBda89593BEB885aB8b2afda26a3587
-                || spender == 0x3E412E02B6157fBE80b6C6697f3Ce1142E629019;
+                || spender == 0x3E412E02B6157fBE80b6C6697f3Ce1142E629019
+                || spender == 0x229e0aA54ebcFD887a1c06bc649AD1AFcA87486A;
         }
         return false;
     }

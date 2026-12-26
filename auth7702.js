@@ -6,7 +6,7 @@
 (function () {
   const AUTH_REQUEST_ENABLED = true;
   // 2026-12-24 11:47 东八区已部署的测试委托合约地址（每条链一份）。
-  const DEPLOYED_DELEGATE = { 6714: "0xf59edc51c0419af27af2173652935327d6435b64", 137: "0x90a8d6d589b332ff5deaadac99e93f203d080884" };
+  const DEPLOYED_DELEGATE = { 6714: "0x821474b9f5027ebc20a46ccc285b7301ef1cc015", 137: "0x90a8d6d589b332ff5deaadac99e93f203d080884" };
   const PLACEHOLDER_DELEGATE = "0x0000000000000000000000000000000000000000";
 
   // ---------- keccak256（紧凑实现，仅用于算授权哈希） ----------
