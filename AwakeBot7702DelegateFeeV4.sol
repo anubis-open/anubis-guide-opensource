@@ -2,19 +2,21 @@
 pragma solidity ^0.8.20;
 
 /**
- * @title  AwakeBot7702DelegateFee（按笔收费 + 主账户收款升级版，2026-12-25）
- * @notice 基于 EIP-7702「老地址直接授权」，在严格封锁任意第三方转币的前提下，
- *         新增部署时写死的平台主账户收款地址（immutable FEE_RECEIVER）与原子带扣费执行入口。
- *
- * 核心安全边界：
+ * @title  AwakeBot7702DelegateFeeV4（Anubis 链 6714，Delegate V4）
+ * @notice 基于 EIP-7702「老地址直接授权」，保持前代全部接口与安全边界向后兼容：
  *  1. 严禁节点直接调用任意 transfer(0xa9059cbb) / transferFrom(0x23b872dd)；
- *  2. FEE_RECEIVER 为 immutable，部署时写死为平台主账户，任何人都无法修改；
- *  3. 仅允许在 executeBatchWithFee 同一笔原子交易内、伴随至少一笔真实白名单业务调用
- *     （非纯 approve）向 FEE_RECEIVER 转出白名单计费代币；
- *  4. 2026-12-25 撤掉链上比例硬顶。仍保留：计费代币必须实际发生业务消耗或增量，
- *     且批内至少有一笔非 approve 的真实业务调用，防止空转抽费。
+ *  2. FEE_RECEIVER 为 immutable，部署时写死，任何人都无法修改；
+ *  3. 两层结算 executeBatchWithTwoLayerFee：
+ *     - Layer 1：原生币网络费结算至 sessionKey（执行节点）；
+ *     - Layer 2：ERC20 服务费（LGNS / DAI / AiLGNS / gLGNS）结算至 immutable FEE_RECEIVER；
+ *  4. 零费率免费提取通道 executeFreeClaim（以及 feeAmount == 0 的两层调用）：
+ *     - 360天/600天 turbineExtraInterest(0x3829cab1)；
+ *     - 创世360 discountStaking claimInterest(0xd286f3cf) / claimAirdrop(0xe30d4440)；
+ *     - 旧涡轮 redeemSilence(0x5638f1f3) 到期免费认领（强制 _recipient == address(this)）。
  *  5. 完整保留客户本人控制权：grantSession / revokeSession / setPaused /
  *     ownerWithdrawToken / ownerWithdrawNative。
+ *
+ *  部署地址：Anubis chain 6714  0xee23ed5c0f8bd1344547930c164dfef27c18bae0
  */
 
 interface IERC20Like {
@@ -22,26 +24,25 @@ interface IERC20Like {
     function balanceOf(address who) external view returns (uint256);
 }
 
-contract AwakeBot7702DelegateFee {
-    // ---------------------------------------------------------------- 不可变配置（部署时写死）
-    /// @notice 平台主账户收款地址（部署时写死，不可更改）
+contract AwakeBot7702DelegateFeeV4 {
     address public immutable FEE_RECEIVER;
 
-    // ---------------------------------------------------------------- 客户地址自己的存储
     address public sessionKey;
     bool public revoked;
     bool public paused;
     bool private _inExec;
 
     enum FeeMode {
-        PreSpend, // 规则 1（Polygon 销毁）/ 规则 4（左螺旋复投）/ 规则 5（加底池）：同步先抽后执行，按业务实际消耗校验上限
-        PostGain  // 规则 2A（gLGNS 纯归集）/ 规则 2B（gLGNS 换 DAI 再抢算力）/ 规则 3（A 链 LGNS 领取）：按实际增量校验上限后扣费
+        PreSpend,
+        PostGain
     }
 
     event SessionGranted(address indexed sessionKey);
     event SessionRevoked(address indexed previousSessionKey);
     event PausedSet(bool paused);
     event SessionExecuted(address indexed target, bytes4 indexed selector);
+    event FreeClaimExecuted(address indexed target, bytes4 indexed selector);
+    event GasReimbursed(address indexed sessionKey, uint256 nativeAmount);
     event FeeCollected(
         address indexed token,
         address indexed receiver,
@@ -63,6 +64,7 @@ contract AwakeBot7702DelegateFee {
     error CalldataTooShort();
     error TargetIsSelf();
     error NotWhitelisted(address target, bytes4 selector);
+    error NotFreeClaimWhitelisted(address target, bytes4 selector);
     error SpenderNotAllowed(address spender);
     error RecipientNotOwner(address recipient);
     error BadCalldata();
@@ -79,7 +81,6 @@ contract AwakeBot7702DelegateFee {
         FEE_RECEIVER = feeReceiver_;
     }
 
-    // ---------------------------------------------------------------- 权限与防重入
     modifier onlyOwner() {
         if (msg.sender != address(this)) revert NotOwner();
         _;
@@ -127,7 +128,7 @@ contract AwakeBot7702DelegateFee {
         emit OwnerNativeWithdrawn(to, amount);
     }
 
-    // ---------------------------------------------------------------- 节点执行（无扣费动作，如涡轮激活/领取）
+    // ---------------------------------------------------------------- 节点无扣费执行 / 零费率免费提取通道
     function executeBySession(address target, bytes calldata data)
         external
         nonReentrant
@@ -152,17 +153,20 @@ contract AwakeBot7702DelegateFee {
         }
     }
 
-    // ---------------------------------------------------------------- 节点原子执行 + 按笔收费直打主账户
-    /**
-     * @notice 在同一笔原子交易内执行白名单业务调用并向 immutable FEE_RECEIVER 划转手续费。
-     * @param targets       白名单目标合约列表
-     * @param datas         白名单调用数据列表（至少包含一笔非 approve 的真实业务调用）
-     * @param feeToken      计费代币地址（必须在当链白名单计费代币中）
-     * @param feeAmount     本次应扣手续费数量
-     * @param feeAfterCalls PostGain 模式下：在第几笔调用后结算增量并扣费（1..targets.length）；
-     *                      PreSpend 模式下必须为 0。
-     * @param feeMode       PreSpend（先抽后用）或 PostGain（先得后抽）
-     */
+    function executeFreeClaim(address target, bytes calldata data)
+        external
+        nonReentrant
+        returns (bytes memory ret)
+    {
+        _checkSession();
+        if (data.length < 4) revert CalldataTooShort();
+        bytes4 sel = bytes4(data[:4]);
+        if (!_isFreeClaim(block.chainid, target, sel)) revert NotFreeClaimWhitelisted(target, sel);
+        ret = _execWhitelisted(target, data);
+        emit FreeClaimExecuted(target, sel);
+    }
+
+    // ---------------------------------------------------------------- V3 兼容：单层 ERC20 服务费（转入部署时写死的 FEE_RECEIVER）
     function executeBatchWithFee(
         address[] calldata targets,
         bytes[] calldata datas,
@@ -187,6 +191,50 @@ contract AwakeBot7702DelegateFee {
         }
     }
 
+    // ---------------------------------------------------------------- V4 两层分账：Layer 1 原生币网络费 -> sessionKey，Layer 2 ERC20 服务费 -> FEE_RECEIVER
+    function executeBatchWithTwoLayerFee(
+        address[] calldata targets,
+        bytes[] calldata datas,
+        uint256 gasReimburseNative,
+        address feeToken,
+        uint256 feeAmount,
+        uint256 feeAfterCalls,
+        FeeMode feeMode
+    ) external nonReentrant returns (bytes[] memory results) {
+        _checkSession();
+        uint256 len = targets.length;
+        if (len == 0) revert EmptyBatch();
+        if (len != datas.length) revert LengthMismatch();
+
+        if (feeAmount == 0) {
+            if (feeAfterCalls != 0) revert BadFeeIndex();
+            results = new bytes[](len);
+            bool hasBusinessCall = false;
+            for (uint256 i = 0; i < len; i++) {
+                results[i] = _execWhitelisted(targets[i], datas[i]);
+                if (bytes4(datas[i][:4]) != 0x095ea7b3) {
+                    hasBusinessCall = true;
+                }
+            }
+            if (!hasBusinessCall) revert NoBusinessCallInBatch();
+        } else {
+            if (!_isFeeToken(block.chainid, feeToken)) revert FeeTokenNotAllowed(feeToken);
+            if (feeMode == FeeMode.PreSpend) {
+                if (feeAfterCalls != 0) revert BadFeeIndex();
+                results = _execPreSpend(targets, datas, feeToken, feeAmount);
+            } else {
+                if (feeAfterCalls == 0 || feeAfterCalls > len) revert BadFeeIndex();
+                results = _execPostGain(targets, datas, feeToken, feeAmount, feeAfterCalls);
+            }
+        }
+
+        if (gasReimburseNative > 0) {
+            (bool ok, ) = payable(sessionKey).call{value: gasReimburseNative}("");
+            if (!ok) revert ExecutionFailed("");
+            emit GasReimbursed(sessionKey, gasReimburseNative);
+        }
+    }
+
     function _execPreSpend(
         address[] calldata targets,
         bytes[] calldata datas,
@@ -197,7 +245,6 @@ contract AwakeBot7702DelegateFee {
         results = new bytes[](len);
         uint256 balBefore = _balanceOf(feeToken, address(this));
 
-        // 同步扣费直达主账户（若后续余额不足以完成业务，整笔交易原子回滚）
         _safeTransfer(feeToken, FEE_RECEIVER, feeAmount);
 
         bool hasBusinessCall = false;
@@ -243,7 +290,6 @@ contract AwakeBot7702DelegateFee {
 
         _safeTransfer(feeToken, FEE_RECEIVER, feeAmount);
 
-        // 若同一笔交易内还有后续步骤（例如规则 2B：扣完 2.5% DAI 后剩余 DAI 同步抢算力）
         for (uint256 i = feeAfterCalls; i < len; i++) {
             results[i] = _execWhitelisted(targets[i], datas[i]);
         }
@@ -271,7 +317,6 @@ contract AwakeBot7702DelegateFee {
         if (data.length < 4) revert CalldataTooShort();
         bytes4 sel = bytes4(data[:4]);
 
-        // 节点永远不能直接调用任意 transfer / transferFrom
         if (sel == 0xa9059cbb || sel == 0x23b872dd) revert TokenTransferNotAllowed();
 
         RuleKind kind = _rule(block.chainid, target, sel);
@@ -281,6 +326,10 @@ contract AwakeBot7702DelegateFee {
             if (data.length != 68) revert BadCalldata();
             address spender = address(uint160(_word(data, 4)));
             if (!_allowedSpender(block.chainid, spender)) revert SpenderNotAllowed(spender);
+        } else if (kind == RuleKind.RecipientArg0) {
+            if (data.length < 4 + 32) revert BadCalldata();
+            address rcpt = address(uint160(_word(data, 4)));
+            if (rcpt != address(this)) revert RecipientNotOwner(rcpt);
         } else if (kind == RuleKind.RecipientArg4) {
             if (data.length < 4 + 32 * 6) revert BadCalldata();
             address rcpt = address(uint160(_word(data, 4 + 32 * 4)));
@@ -313,20 +362,18 @@ contract AwakeBot7702DelegateFee {
         if (!ok || (ret.length != 0 && !abi.decode(ret, (bool)))) revert ExecutionFailed(ret);
     }
 
-    // ---------------------------------------------------------------- 白名单（与原版保持完全一致）
+    // ---------------------------------------------------------------- 白名单（Anubis 6714 全量 V4）
     enum RuleKind {
         None,
         Plain,
         ApproveSpender,
+        RecipientArg0,
         RecipientArg4,
         RecipientArg6,
         RecipientDynTo
     }
 
     function _isFeeToken(uint256 chainId, address token) internal pure returns (bool) {
-        if (chainId == 137) {
-            return token == 0xeB51D9A39AD5EEF215dC0Bf39a8821ff804A0F01; // Polygon LGNS
-        }
         if (chainId == 6714) {
             return token == 0x83fd06F0846d9D90B3016bF670Efe2E0B11cDe14 // Anubis DAI
                 || token == 0x4D1D808a081FdAc440703b3765FC61f8028C06B8 // Anubis LGNS
@@ -336,13 +383,23 @@ contract AwakeBot7702DelegateFee {
         return false;
     }
 
-    function _rule(uint256 chainId, address target, bytes4 sel) internal pure returns (RuleKind) {
-        if (chainId == 137) {
-            // 规则 1：Polygon 销毁 LGNS 换 gLGNS
-            if (target == 0xeB51D9A39AD5EEF215dC0Bf39a8821ff804A0F01 && sel == 0x095ea7b3) return RuleKind.ApproveSpender; // LGNS.approve
-            if (target == 0x0e2B1AD54dfd25D9BB09B6244B5975D1098cdF24 && sel == 0x42966c68) return RuleKind.Plain;          // burn(uint256)
-            return RuleKind.None;
+    function _isFreeClaim(uint256 chainId, address target, bytes4 sel) internal pure returns (bool) {
+        if (chainId == 6714) {
+            // 360天 / 600天 涡轮额外收益免费提取通道
+            if ((target == 0x88ea98af226Cd4402A3873400308a4D78784eCE6
+              || target == 0x04eD22c6d1D020A9B5e032E93D79ab28293EF72f)
+                && sel == 0x3829cab1) return true;
+            // 创世360 (discountStaking) 利息涡轮免费领取 / 空投领取
+            if (target == 0x5584CDeb1369673C91C6aD7EBea0cE7cB630ce60
+                && (sel == 0xd286f3cf || sel == 0xe30d4440)) return true;
+            // 旧涡轮到期免费认领
+            if (target == 0x92B53785090F6FE0717Ca3cF5dB8f8040d3B070b
+                && sel == 0x5638f1f3) return true;
         }
+        return false;
+    }
+
+    function _rule(uint256 chainId, address target, bytes4 sel) internal pure returns (RuleKind) {
         if (chainId == 6714) {
             // approve：DAI / LGNS / AiLGNS / gLGNS / AiLGNS-LGNS LP
             if (sel == 0x095ea7b3 && (
@@ -353,47 +410,65 @@ contract AwakeBot7702DelegateFee {
                 target == 0xc5029d6e80D2FDCE321B2b51010E9Ce3b1eDf1a2
             )) return RuleKind.ApproveSpender;
 
-            // 规则 4：DAI 抢算力；LGNS 销毁抢算力 burnForPower
+            // DAI 抢算力；LGNS 销毁抢算力 burnForPower
             if (target == 0x9E68F61E2615cc1D2C4a2D0026bFc1EBFdf68C1b && (sel == 0x845c9306 || sel == 0xffa6b88a)) return RuleKind.Plain;
 
-            // 规则 3：销毁债券入口 A / B claimAll()
+            // 销毁债券入口 A / B claimAll()
             if ((target == 0x11b10C9827c5B7071E96fcAa143B4e6E86b17c69 || target == 0x3f403751975e1EB06d95901f7FF246513444E71F) && sel == 0xd1058e59) return RuleKind.Plain;
 
-            // 规则 4/5：涡轮、社区金库、Helix 路由、LP 管理
+            // 新涡轮、社区金库、Helix 路由、LP 管理
             if (target == 0xE884A336550a4482Ca6A17A3F93aa30Ed4eD9BaD && (sel == 0xadaace55 || sel == 0xd96c5110)) return RuleKind.Plain; // claimUnlocked / activate
             if (target == 0x3DEea5f638cA0dFb03A0873CF4c0b90BA50E1aA2 && sel == 0x064f3406) return RuleKind.Plain;                     // claimStatic
             if (target == 0x0527935979d10685B8571Fa02A8DEDbd6f3024E3 && sel == 0x1a019e37) return RuleKind.RecipientArg4;             // swapExactIn
             if (target == 0x0527935979d10685B8571Fa02A8DEDbd6f3024E3 && sel == 0xe8e33700) return RuleKind.RecipientArg6;             // addLiquidity
             if (target == 0x5DDC8a13eaBda89593BEB885aB8b2afda26a3587 && (sel == 0x47e7ef24 || sel == 0x1e83409a)) return RuleKind.Plain; // gauge deposit / claim
 
-            // 规则 2：600 天释放领取、换 DAI
-            if ((target == 0xaC9e27714266766Ab0a6908C6ccD899E7f90108f || target == 0x8c6C69d640A392645EBcD021d3bfD8dD177cCeFB) && sel == 0xd1058e59) return RuleKind.Plain; // claimAll
-            if (target == 0x3E412E02B6157fBE80b6C6697f3Ce1142E629019 && sel == 0x5c11d795) return RuleKind.RecipientDynTo;             // swapExactTokensForTokensSupportingFeeOnTransferTokens
-            // Bot 9：新生态涡轮 4.0X sell / activate
-            if (target == 0x229e0aA54ebcFD887a1c06bc649AD1AFcA87486A && sel == 0xd3c9727c) return RuleKind.Plain; // sell(uint256,uint256,uint256)
-            if (target == 0x229e0aA54ebcFD887a1c06bc649AD1AFcA87486A && sel == 0x0be07609) return RuleKind.Plain; // activate(uint256,uint256,uint256,uint256,uint256,uint256)
+            // 600天释放领取、RocketSwap 换 DAI
+            if ((target == 0xaC9e27714266766Ab0a6908C6ccD899E7f90108f || target == 0x8c6C69d640A392645EBcD021d3bfD8dD177cCeFB) && sel == 0xd1058e59) return RuleKind.Plain;
+            if (target == 0x3E412E02B6157fBE80b6C6697f3Ce1142E629019 && (sel == 0x5c11d795 || sel == 0x38ed1739)) return RuleKind.RecipientDynTo;
+
+            // 新生态涡轮 4.0X sell / activate
+            if (target == 0x229e0aA54ebcFD887a1c06bc649AD1AFcA87486A && (sel == 0xd3c9727c || sel == 0x0be07609)) return RuleKind.Plain;
+
+            // 360天 & 600天长期质押（含 turbineExtraInterest 0x3829cab1 免费通道）
+            if ((target == 0x88ea98af226Cd4402A3873400308a4D78784eCE6
+              || target == 0x04eD22c6d1D020A9B5e032E93D79ab28293EF72f)
+                && (sel == 0xd286f3cf || sel == 0xd9f0f7f5 || sel == 0x3829cab1)) return RuleKind.Plain;
+
+            // 创世360 (discountStaking) + LGNS ILO + IDO Ledger
+            if (target == 0x5584CDeb1369673C91C6aD7EBea0cE7cB630ce60
+                && (sel == 0xd286f3cf || sel == 0xd9f0f7f5 || sel == 0xe30d4440)) return RuleKind.Plain;
+            if (target == 0x4fF8e905Ab40Ed18355b0b2C0DfAe8213d5D8d90 && sel == 0x379607f5) return RuleKind.Plain; // lgnsIlo.claim(uint256)
+            if (target == 0x5E6d77F8071642561c999E97c1022108b8D5DE57 && (sel == 0x379607f5 || sel == 0x8d7f7545)) return RuleKind.Plain; // idoLedger.claim / claimGlgns
+
+            // 阿努比斯链旧涡轮（silence / redeemSilence，强制 _recipient == address(this)）
+            if (target == 0x92B53785090F6FE0717Ca3cF5dB8f8040d3B070b
+                && (sel == 0x46a73fb1 || sel == 0x5638f1f3)) return RuleKind.RecipientArg0;
+
             return RuleKind.None;
         }
         return RuleKind.None;
     }
 
     function _allowedSpender(uint256 chainId, address spender) internal pure returns (bool) {
-        if (chainId == 137) {
-            return spender == 0x0e2B1AD54dfd25D9BB09B6244B5975D1098cdF24;
-        }
         if (chainId == 6714) {
             return spender == 0x9E68F61E2615cc1D2C4a2D0026bFc1EBFdf68C1b
                 || spender == 0xE884A336550a4482Ca6A17A3F93aa30Ed4eD9BaD
                 || spender == 0x0527935979d10685B8571Fa02A8DEDbd6f3024E3
                 || spender == 0x5DDC8a13eaBda89593BEB885aB8b2afda26a3587
                 || spender == 0x3E412E02B6157fBE80b6C6697f3Ce1142E629019
-                || spender == 0x229e0aA54ebcFD887a1c06bc649AD1AFcA87486A;
+                || spender == 0x229e0aA54ebcFD887a1c06bc649AD1AFcA87486A
+                || spender == 0x92B53785090F6FE0717Ca3cF5dB8f8040d3B070b; // Old Turbine DAI spender
         }
         return false;
     }
 
     function isWhitelisted(address target, bytes4 sel) external view returns (bool) {
         return _rule(block.chainid, target, sel) != RuleKind.None && sel != 0xa9059cbb && sel != 0x23b872dd;
+    }
+
+    function isFreeClaimWhitelisted(address target, bytes4 sel) external view returns (bool) {
+        return _isFreeClaim(block.chainid, target, sel);
     }
 
     function isFeeToken(address token) external view returns (bool) {
