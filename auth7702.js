@@ -5,8 +5,8 @@
    本文件只请求钱包签名，不发送、不广播任何链上交易；签名结果只在本机显示。 */
 (function () {
   const AUTH_REQUEST_ENABLED = true;
-  // 2026-12-24 11:47 东八区已部署的测试委托合约地址（每条链一份）。
-  const DEPLOYED_DELEGATE = { 6714: "0x821474b9f5027ebc20a46ccc285b7301ef1cc015", 137: "0x90a8d6d589b332ff5deaadac99e93f203d080884" };
+  // 已部署的委托合约地址（每条链一份）：Anubis 6714 = Delegate V4，Polygon 137 = Delegate V2。
+  const DEPLOYED_DELEGATE = { 6714: "0xee23ed5c0f8bd1344547930c164dfef27c18bae0", 137: "0xbb932746e3a738ac503d505a4f018ca5368c9354" }; // v1.3.171: Anubis 6714 Delegate V4 / Polygon 137 Delegate V2
   const PLACEHOLDER_DELEGATE = "0x0000000000000000000000000000000000000000";
 
   // ---------- keccak256（紧凑实现，仅用于算授权哈希） ----------
